@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::SPG_VERSION;
 
-/// Datos incrustados por `build.rs`: `SYNC_JAR`, `LOGO_PNG` y `FORGE`.
+/// Datos incrustados por `build.rs`: `SYNC_JAR` y `FORGE`.
 pub mod embebido {
     include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 }
@@ -24,7 +24,7 @@ pub const PROFILE_LAST_VERSION_ID: &str = "1.20.1-forge-47.4.23";
 /// Argumentos de Java del perfil (carga el agente de sincronización al arrancar).
 pub const PROFILE_JAVA_ARGS: &str = "-Xmx10G -XX:+UseZGC -javaagent:SPGModpackSync0.9.jar";
 /// Icono (PNG en base64) del perfil, tomado del script Python v2.4.
-const PROFILE_ICON: &str = include_str!("../assets/profile_icon.b64");
+const PROFILE_ICON: &str = include_str!("../data/assets/profile_icon.b64");
 
 /// Acción seleccionada en la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,24 +177,70 @@ fn eliminar_archivo(ruta: &Path) -> io::Result<()> {
     }
 }
 
-/// Desinstala el modpack: quita `SPGModpackSync0.9.jar` y el perfil del launcher.
-/// Forge se deja, ya que sus librerías y versiones pueden usarlas otros perfiles.
-pub fn desinstalar_modpack() -> Result<(), String> {
-    desinstalar_en(&dir_minecraft()?)
+/// Indica si un archivo de Forge incrustado se borra al desinstalar: todas las librerías
+/// y la versión de Forge del perfil. La versión vanilla y los manifiestos del launcher se dejan.
+fn es_de_forge(rel: &str) -> bool {
+    rel.starts_with("libraries/")
+        || rel
+            .strip_prefix("versions/")
+            .and_then(|r| r.strip_prefix(PROFILE_LAST_VERSION_ID))
+            .is_some_and(|r| r.starts_with('/'))
 }
 
-fn desinstalar_en(mc: &Path) -> Result<(), String> {
+/// Borra las carpetas vacías desde `dir` hacia arriba, sin llegar a `tope`.
+fn podar_hacia_arriba(mut dir: &Path, tope: &Path) {
+    while dir.starts_with(tope) && dir != tope {
+        // remove_dir solo funciona si la carpeta está vacía.
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        match dir.parent() {
+            Some(padre) => dir = padre,
+            None => break,
+        }
+    }
+}
+
+/// Desinstala el modpack: quita `SPGModpackSync0.9.jar`, el perfil del launcher
+/// y las librerías y la versión de Forge que se copiaron al instalar.
+pub fn desinstalar_modpack() -> Result<(), String> {
+    desinstalar_en(&dir_minecraft()?, embebido::FORGE)
+}
+
+fn desinstalar_en(mc: &Path, forge: &[(&str, &[u8])]) -> Result<(), String> {
+    let mut errores: Vec<String> = Vec::new();
+
     let jar = mc.join(SYNC_JAR);
-    let error_jar = eliminar_archivo(&jar).err();
+    if let Err(e) = eliminar_archivo(&jar) {
+        errores.push(format!("{}: {e}", jar.display()));
+    }
+
+    for (rel, _) in forge.iter().filter(|(rel, _)| es_de_forge(rel)) {
+        let ruta = ruta_bajo(mc, rel);
+        match eliminar_archivo(&ruta) {
+            Ok(()) => {
+                // Tope: .minecraft/libraries o .minecraft/versions (nunca se borran).
+                let raiz = rel.split('/').next().unwrap_or_default();
+                if let Some(padre) = ruta.parent() {
+                    podar_hacia_arriba(padre, &mc.join(raiz));
+                }
+            }
+            Err(e) => errores.push(format!("{}: {e}", ruta.display())),
+        }
+    }
 
     manejar_launcher_profiles(mc, Modo::Desinstalar)?;
 
-    match error_jar {
-        None => Ok(()),
-        Some(e) => Err(format!(
-            "No se pudo eliminar {}.\n\nCierra Minecraft/Java si están abiertos e inténtalo de nuevo.\n\nDetalle: {e}",
-            jar.display()
-        )),
+    if errores.is_empty() {
+        Ok(())
+    } else {
+        let mut detalle = errores.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
+        if errores.len() > 8 {
+            detalle.push_str(&format!("\n... y {} más", errores.len() - 8));
+        }
+        Err(format!(
+            "No se pudieron eliminar algunos archivos.\n\nCierra Minecraft/Java si están abiertos e inténtalo de nuevo.\n\n{detalle}"
+        ))
     }
 }
 
@@ -217,7 +263,6 @@ mod tests {
     #[test]
     fn datos_incrustados_presentes() {
         assert!(!embebido::SYNC_JAR.is_empty());
-        assert!(embebido::LOGO_PNG.starts_with(b"\x89PNG"));
         assert!(embebido::FORGE
             .iter()
             .any(|(rel, _)| *rel == "versions/1.20.1-forge-47.4.23/1.20.1-forge-47.4.23.json"));
@@ -258,14 +303,21 @@ mod tests {
         fs::create_dir_all(mc.join("versions/otra")).unwrap();
         fs::write(mc.join("versions/otra/otra.json"), "{}").unwrap();
 
+        // Librería ajena en una carpeta compartida con Forge.
+        fs::create_dir_all(mc.join("libraries/net/ajena")).unwrap();
+        fs::write(mc.join("libraries/net/ajena/a.jar"), "ajena").unwrap();
+
         let forge: &[(&str, &[u8])] = &[
             ("libraries/net/forge/f.jar", b"forge"),
-            ("versions/1.20.1-forge-47.4.23/v.json", b"{}"),
+            ("libraries/org/solo/forge/x.jar", b"x"),
+            ("versions/1.20.1-forge-47.4.23/1.20.1-forge-47.4.23.json", b"{}"),
+            ("versions/1.20.1/1.20.1.jar", b"vanilla"),
+            ("versions/version_manifest_v2.json", b"{}"),
         ];
         instalar_en(&mc, forge, b"jar").unwrap();
         assert_eq!(fs::read(mc.join(SYNC_JAR)).unwrap(), b"jar");
         assert!(mc.join("libraries/net/forge/f.jar").is_file());
-        assert!(mc.join("versions/1.20.1-forge-47.4.23/v.json").is_file());
+        assert!(mc.join("versions/1.20.1-forge-47.4.23/1.20.1-forge-47.4.23.json").is_file());
         assert!(mc.join("versions/otra/otra.json").is_file());
         assert!(leer_perfiles(&mc)["profiles"].get("SPG 5.2").is_some());
 
@@ -273,11 +325,19 @@ mod tests {
         instalar_en(&mc, forge, b"jar2").unwrap();
         assert_eq!(fs::read(mc.join(SYNC_JAR)).unwrap(), b"jar2");
 
-        desinstalar_en(&mc).unwrap();
+        desinstalar_en(&mc, forge).unwrap();
         assert!(!mc.join(SYNC_JAR).exists());
-        assert!(mc.join("libraries/net/forge/f.jar").is_file());
-        assert!(mc.join("versions/otra/otra.json").is_file());
         assert!(leer_perfiles(&mc)["profiles"].get("SPG 5.2").is_none());
+        // Forge borrado y sus carpetas vacías podadas.
+        assert!(!mc.join("libraries/net/forge").exists());
+        assert!(!mc.join("libraries/org").exists());
+        assert!(!mc.join("versions/1.20.1-forge-47.4.23").exists());
+        // Lo ajeno, lo vanilla y los manifiestos se mantienen.
+        assert!(mc.join("libraries/net/ajena/a.jar").is_file());
+        assert!(mc.join("libraries").is_dir());
+        assert!(mc.join("versions/1.20.1/1.20.1.jar").is_file());
+        assert!(mc.join("versions/version_manifest_v2.json").is_file());
+        assert!(mc.join("versions/otra/otra.json").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }

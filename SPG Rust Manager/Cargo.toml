@@ -1,6 +1,6 @@
 [package]
 name = "spg_modpack_manager"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 
 [dependencies]
@@ -10,8 +10,15 @@ rfd = "0.15"
 dirs = "5"
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
+# Solo Windows: esquinas redondeadas de la ventana (DWM) al quitar la barra de Windows.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
 [build-dependencies]
 winres = "0.1"
+# Convierte data/assets/rust.svg en el icono de la ventana al compilar.
+resvg = "0.45"
 
 [profile.release]
 opt-level = "z"

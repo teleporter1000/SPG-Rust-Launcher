@@ -1,12 +1,11 @@
 //! Script de compilación:
-//! 1. Incrusta en el `.exe` la carpeta `data` del instalador (Forge, jar de sincronización y logo),
+//! 1. Incrusta en el `.exe` la carpeta `data` del instalador (Forge y jar de sincronización),
 //!    generando `$OUT_DIR/embedded.rs` con `include_bytes!` para cada archivo.
 //! 2. En Windows, incrusta `app_icon.ico` y los metadatos del ejecutable.
 //!
 //! La carpeta `data` del proyecto contiene:
 //!   - `forge/` (libraries y versions) → se fusiona en `.minecraft`
 //!   - `SPGModpackSync0.9.jar`         → `.minecraft/SPGModpackSync0.9.jar`
-//!   - `logo.png`                      → logo de la ventana
 //! Se puede usar otra carpeta definiendo `SPG_DATA_DIR`.
 
 use std::fmt::Write as _;
@@ -15,7 +14,6 @@ use std::path::{Path, PathBuf};
 
 const DATA_POR_DEFECTO: &str = "data";
 const JAR_REL: &str = "SPGModpackSync0.9.jar";
-const LOGO_REL: &str = "logo.png";
 const FORGE_REL: &str = "forge";
 
 fn main() {
@@ -24,7 +22,56 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SPG_DATA_DIR");
 
     generar_embebidos();
+    generar_icono_ventana();
+    generar_banner();
     recursos_windows();
+}
+
+/// Incrusta `data/assets/banner.png` si existe (fondo del panel izquierdo).
+/// Si no está, la interfaz muestra un aviso en su lugar y el programa compila igual.
+fn generar_banner() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let assets = manifest.join("data").join("assets");
+    // Vigilar la carpeta: así, al añadir banner.png, se vuelve a compilar con él.
+    println!("cargo:rerun-if-changed={}", assets.display());
+    let banner = assets.join("banner.png");
+    println!("cargo:rerun-if-changed={}", banner.display());
+
+    let codigo = if banner.is_file() {
+        format!(
+            "pub static BANNER: Option<&[u8]> = Some(include_bytes!({:?}));\n",
+            ruta_str(&banner)
+        )
+    } else {
+        "pub static BANNER: Option<&[u8]> = None;\n".to_string()
+    };
+    let destino = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("banner.rs");
+    fs::write(destino, codigo).unwrap();
+}
+
+/// Convierte `data/assets/rust.svg` en un PNG de 256x256 para el icono de la ventana.
+fn generar_icono_ventana() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let svg = manifest.join("data").join("assets").join("rust.svg");
+    println!("cargo:rerun-if-changed={}", svg.display());
+
+    let datos = fs::read(&svg).unwrap_or_else(|e| panic!("No se pudo leer {}: {e}", svg.display()));
+    let arbol = resvg::usvg::Tree::from_data(&datos, &resvg::usvg::Options::default())
+        .unwrap_or_else(|e| panic!("rust.svg no es un SVG válido: {e}"));
+
+    const TAM: u32 = 256;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(TAM, TAM).unwrap();
+    let tam = arbol.size();
+    let escala = TAM as f32 / tam.width().max(tam.height());
+    resvg::render(
+        &arbol,
+        resvg::tiny_skia::Transform::from_scale(escala, escala),
+        &mut pixmap.as_mut(),
+    );
+    let destino = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icono_ventana.png");
+    pixmap
+        .save_png(&destino)
+        .unwrap_or_else(|e| panic!("No se pudo guardar el icono de ventana: {e}"));
 }
 
 fn generar_embebidos() {
@@ -41,13 +88,11 @@ fn generar_embebidos() {
     });
 
     let jar = data.join(JAR_REL);
-    let logo = data.join(LOGO_REL);
     let forge = data.join(FORGE_REL);
-    for (ruta, que) in [(&jar, "el jar de sincronización"), (&logo, "el logo"), (&forge, "la carpeta forge")] {
+    for (ruta, que) in [(&jar, "el jar de sincronización"), (&forge, "la carpeta forge")] {
         assert!(ruta.exists(), "Falta {que} en {}", ruta.display());
     }
     println!("cargo:rerun-if-changed={}", jar.display());
-    println!("cargo:rerun-if-changed={}", logo.display());
     // Para un directorio, Cargo revisa recursivamente las fechas de todo su contenido.
     println!("cargo:rerun-if-changed={}", forge.display());
 
@@ -58,7 +103,6 @@ fn generar_embebidos() {
     let mut out = String::new();
     writeln!(out, "// Generado por build.rs. No editar.").unwrap();
     writeln!(out, "pub static SYNC_JAR: &[u8] = include_bytes!({:?});", ruta_str(&jar)).unwrap();
-    writeln!(out, "pub static LOGO_PNG: &[u8] = include_bytes!({:?});", ruta_str(&logo)).unwrap();
     writeln!(out, "/// Archivos de Forge: (ruta relativa a `.minecraft` con '/', contenido).").unwrap();
     writeln!(out, "pub static FORGE: &[(&str, &[u8])] = &[").unwrap();
     for (rel, abs) in &archivos {
@@ -99,11 +143,11 @@ fn recursos_windows() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winres::WindowsResource::new();
         res.set_icon("app_icon.ico");
-        res.set("ProductName", "SPG Modpack Manager");
-        res.set("FileDescription", "SPG Modpack Manager");
-        res.set("ProductVersion", "2.4.0.0");
-        res.set("FileVersion", "2.4.0.0");
-        let ver: u64 = (2u64 << 48) | (4u64 << 32);
+        res.set("ProductName", "SPG Modpack-SYNC Installer");
+        res.set("FileDescription", "SPG Modpack-SYNC Installer");
+        res.set("ProductVersion", "2.5r");
+        res.set("FileVersion", "2.5.0.0");
+        let ver: u64 = (2u64 << 48) | (5u64 << 32);
         res.set_version_info(winres::VersionInfo::FILEVERSION, ver);
         res.set_version_info(winres::VersionInfo::PRODUCTVERSION, ver);
         if let Err(e) = res.compile() {
