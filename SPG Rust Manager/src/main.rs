@@ -21,7 +21,7 @@ use logic::Modo;
 const APP_ICON: &[u8] = include_bytes!("../app_icon.ico");
 /// Logo de Rust (rust.svg convertido a PNG por build.rs) para la barra de título.
 const ICONO_RUST_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icono_ventana.png"));
-const TITULO: &str = "SPG Modpack-SYNC 1.9 Installer (for SPG 5.2)";
+const TITULO: &str = "SPG Modpack-SYNC 0.9 Installer (for SPG 5.2)";
 
 /// Fondo del panel izquierdo: `data/assets/banner.png`, incrustado por build.rs si existe.
 mod banner {
@@ -649,7 +649,7 @@ impl SpgApp {
             (None, _) if !self.launcher.soportado() => "Disponible próximamente.",
             (None, _) if self.aviso.is_some() => self.aviso.unwrap_or_default(),
             (None, Modo::Instalar) if self.instalado => "Ya está instalado: se reinstalará.",
-            (None, Modo::Instalar) => "Se instalará en %APPDATA%\\.minecraft",
+            (None, Modo::Instalar) => "Se instalará en %appdata%\\.minecraft",
             (None, Modo::Desinstalar) if !self.instalado => "No se ha detectado el modpack instalado.",
             (None, Modo::Desinstalar) => "Se eliminarán todas las configuraciones.",
         };
