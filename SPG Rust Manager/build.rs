@@ -5,7 +5,8 @@
 //!
 //! La carpeta `data` del proyecto contiene:
 //!   - `forge/` (libraries y versions) → se fusiona en `.minecraft`
-//!   - `SPGModpackSync0.9.jar`         → `.minecraft/SPGModpackSync0.9.jar`
+//!   - `SPG Modpack-SYNC/Minecraft Launcher/SPG-Modpack-SYNC-v0.9.jar`
+//!                                    → `.minecraft/SPG-Modpack-SYNC-v0.9.jar`
 //! Se puede usar otra carpeta definiendo `SPG_DATA_DIR`.
 
 use std::fmt::Write as _;
@@ -13,7 +14,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DATA_POR_DEFECTO: &str = "data";
-const JAR_REL: &str = "SPGModpackSync0.9.jar";
+/// Jar de sincronización para Minecraft Launcher, relativo a `data`.
+const JAR_REL: [&str; 3] = ["SPG Modpack-SYNC", "Minecraft Launcher", "SPG-Modpack-SYNC-v0.9.jar"];
+/// Jar de sincronización para PolyMC (descarga en la instancia SPG_5.2), relativo a `data`.
+const JAR_POLYMC_REL: [&str; 3] = ["SPG Modpack-SYNC", "PolyMC", "SPG-Modpack-SYNC-v0.9.jar"];
+/// Jar de sincronización para Prism Launcher (descarga en su instancia SPG_5.2), relativo a data.
+const JAR_PRISM_REL: [&str; 3] = ["SPG Modpack-SYNC", "Prism Launcher", "SPG-Modpack-SYNC-v0.9.jar"];
+/// Carpeta que se copia tal cual a `%APPDATA%\PolyMC` (instancia SPG_5.2 e icono).
+const POLYMC_REL: &str = "PolyMC";
 const FORGE_REL: &str = "forge";
 
 fn main() {
@@ -87,31 +95,60 @@ fn generar_embebidos() {
         )
     });
 
-    let jar = data.join(JAR_REL);
+    let jar = JAR_REL.iter().fold(data.clone(), |ruta, parte| ruta.join(parte));
+    let jar_polymc = JAR_POLYMC_REL.iter().fold(data.clone(), |ruta, parte| ruta.join(parte));
+    let jar_prism = JAR_PRISM_REL.iter().fold(data.clone(), |ruta, parte| ruta.join(parte));
     let forge = data.join(FORGE_REL);
-    for (ruta, que) in [(&jar, "el jar de sincronización"), (&forge, "la carpeta forge")] {
+    let polymc = data.join(POLYMC_REL);
+    for (ruta, que) in [
+        (&jar, "el jar de sincronización de Minecraft Launcher"),
+        (&jar_polymc, "el jar de sincronización de PolyMC"),
+        (&jar_prism, "el jar de sincronización de Prism Launcher"),
+        (&forge, "la carpeta forge"),
+        (&polymc, "la carpeta PolyMC"),
+    ] {
         assert!(ruta.exists(), "Falta {que} en {}", ruta.display());
     }
     println!("cargo:rerun-if-changed={}", jar.display());
+    println!("cargo:rerun-if-changed={}", jar_polymc.display());
+    println!("cargo:rerun-if-changed={}", jar_prism.display());
     // Para un directorio, Cargo revisa recursivamente las fechas de todo su contenido.
     println!("cargo:rerun-if-changed={}", forge.display());
-
-    let mut archivos = Vec::new();
-    listar(&forge, &forge, &mut archivos);
-    archivos.sort();
+    println!("cargo:rerun-if-changed={}", polymc.display());
 
     let mut out = String::new();
     writeln!(out, "// Generado por build.rs. No editar.").unwrap();
     writeln!(out, "pub static SYNC_JAR: &[u8] = include_bytes!({:?});", ruta_str(&jar)).unwrap();
-    writeln!(out, "/// Archivos de Forge: (ruta relativa a `.minecraft` con '/', contenido).").unwrap();
-    writeln!(out, "pub static FORGE: &[(&str, &[u8])] = &[").unwrap();
+    writeln!(out, "pub static SYNC_JAR_POLYMC: &[u8] = include_bytes!({:?});", ruta_str(&jar_polymc)).unwrap();
+    writeln!(out, "pub static SYNC_JAR_PRISM: &[u8] = include_bytes!({:?});", ruta_str(&jar_prism)).unwrap();
+    escribir_lista(
+        &mut out,
+        "FORGE",
+        "Archivos de Forge: (ruta relativa a `.minecraft` con '/', contenido).",
+        &forge,
+    );
+    escribir_lista(
+        &mut out,
+        "POLYMC",
+        "Archivos de PolyMC: (ruta relativa a `%APPDATA%\\PolyMC` con '/', contenido).",
+        &polymc,
+    );
+
+    let destino = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("embedded.rs");
+    fs::write(destino, out).unwrap();
+}
+
+/// Escribe `pub static NOMBRE: &[(&str, &[u8])]` con todos los archivos de `carpeta`.
+fn escribir_lista(out: &mut String, nombre: &str, doc: &str, carpeta: &Path) {
+    let mut archivos = Vec::new();
+    listar(carpeta, carpeta, &mut archivos);
+    archivos.sort();
+    writeln!(out, "/// {doc}").unwrap();
+    writeln!(out, "pub static {nombre}: &[(&str, &[u8])] = &[").unwrap();
     for (rel, abs) in &archivos {
         writeln!(out, "    ({rel:?}, include_bytes!({:?})),", ruta_str(abs)).unwrap();
     }
     writeln!(out, "];").unwrap();
-
-    let destino = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("embedded.rs");
-    fs::write(destino, out).unwrap();
 }
 
 fn listar(base: &Path, dir: &Path, salida: &mut Vec<(String, PathBuf)>) {

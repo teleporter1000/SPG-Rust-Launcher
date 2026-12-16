@@ -1,6 +1,6 @@
-//! Lógica de negocio del SPG Modpack Manager (solo "Minecraft Launcher").
+//! Lógica de negocio del SPG Modpack-SYNC Installer (Minecraft Launcher, PolyMC y Prism Launcher).
 //!
-//! Todos los datos del instalador (Forge y `SPGModpackSync0.9.jar`) van incrustados
+//! Todos los datos del instalador (Forge y `SPG-Modpack-SYNC-v0.9.jar`) van incrustados
 //! en el ejecutable; no hace falta ninguna carpeta externa. Destino: `%APPDATA%\.minecraft`.
 
 use std::fs;
@@ -17,12 +17,14 @@ pub mod embebido {
 }
 
 /// Agente de sincronización que marca el modpack como instalado.
-pub const SYNC_JAR: &str = "SPGModpackSync0.9.jar";
+pub const SYNC_JAR: &str = "SPG-Modpack-SYNC-v0.9.jar";
+/// Nombres anteriores del agente: se detectan como "instalado" y se borran al instalar o desinstalar.
+pub const SYNC_JAR_ANTERIORES: [&str; 1] = ["SPGModpackSync0.9.jar"];
 
 /// Versión de Forge del perfil del launcher.
 pub const PROFILE_LAST_VERSION_ID: &str = "1.20.1-forge-47.4.23";
 /// Argumentos de Java del perfil (carga el agente de sincronización al arrancar).
-pub const PROFILE_JAVA_ARGS: &str = "-Xmx10G -XX:+UseZGC -javaagent:SPGModpackSync0.9.jar";
+pub const PROFILE_JAVA_ARGS: &str = "-Xmx10G -XX:+UseZGC -javaagent:SPG-Modpack-SYNC-v0.9.jar";
 /// Icono (PNG en base64) del perfil, tomado del script Python v2.4.
 const PROFILE_ICON: &str = include_str!("../data/assets/profile_icon.b64");
 
@@ -38,21 +40,32 @@ pub fn clave_perfil() -> String {
     format!("SPG {SPG_VERSION}")
 }
 
-/// `%APPDATA%\.minecraft`.
-pub fn dir_minecraft() -> Result<PathBuf, String> {
-    let appdata = std::env::var_os("APPDATA")
+/// `%APPDATA%` (AppData\Roaming).
+fn dir_appdata() -> Result<PathBuf, String> {
+    std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(dirs::config_dir)
-        .ok_or_else(|| "No se pudo localizar la carpeta %APPDATA%.".to_string())?;
-    Ok(appdata.join(".minecraft"))
+        .ok_or_else(|| "No se pudo localizar la carpeta %APPDATA%.".to_string())
 }
 
-/// Si `SPGModpackSync0.9.jar` ya está en `.minecraft`, se propone `Desinstalar`; si no, `Instalar`.
+/// `%APPDATA%\.minecraft`.
+pub fn dir_minecraft() -> Result<PathBuf, String> {
+    Ok(dir_appdata()?.join(".minecraft"))
+}
+
+/// Si el agente (con su nombre actual o uno anterior) ya está en `.minecraft`, se propone
+/// `Desinstalar`; si no, `Instalar`.
 pub fn detectar_estado_inicial() -> Modo {
     match dir_minecraft() {
-        Ok(mc) if mc.join(SYNC_JAR).is_file() => Modo::Desinstalar,
+        Ok(mc) if agente_instalado(&mc) => Modo::Desinstalar,
         _ => Modo::Instalar,
     }
+}
+
+fn agente_instalado(mc: &Path) -> bool {
+    std::iter::once(SYNC_JAR)
+        .chain(SYNC_JAR_ANTERIORES)
+        .any(|nombre| mc.join(nombre).is_file())
 }
 
 /// Crea o actualiza `launcher_profiles.json` en `mc`, preservando el resto de perfiles y ajustes.
@@ -154,6 +167,12 @@ fn instalar_en(mc: &Path, forge: &[(&str, &[u8])], jar: &[u8]) -> Result<(), Str
     escribir_archivo(&mc.join(SYNC_JAR), jar).map_err(|e| {
         format!("No se pudo copiar {SYNC_JAR}: {e}\n\nCierra Minecraft/Java si están abiertos e inténtalo de nuevo.")
     })?;
+    // Quitar el agente con su nombre anterior, que el perfil ya no usa.
+    for anterior in SYNC_JAR_ANTERIORES {
+        eliminar_archivo(&mc.join(anterior)).map_err(|e| {
+            format!("No se pudo eliminar {anterior}: {e}\n\nCierra Minecraft/Java si están abiertos e inténtalo de nuevo.")
+        })?;
+    }
 
     // Forge (libraries y versions): se fusiona sin borrar otras versiones ya instaladas.
     for (rel, contenido) in forge {
@@ -201,7 +220,7 @@ fn podar_hacia_arriba(mut dir: &Path, tope: &Path) {
     }
 }
 
-/// Desinstala el modpack: quita `SPGModpackSync0.9.jar`, el perfil del launcher
+/// Desinstala el modpack: quita el agente (`SPG-Modpack-SYNC-v0.9.jar` y nombres anteriores), el perfil del launcher
 /// y las librerías y la versión de Forge que se copiaron al instalar.
 pub fn desinstalar_modpack() -> Result<(), String> {
     desinstalar_en(&dir_minecraft()?, embebido::FORGE)
@@ -210,9 +229,11 @@ pub fn desinstalar_modpack() -> Result<(), String> {
 fn desinstalar_en(mc: &Path, forge: &[(&str, &[u8])]) -> Result<(), String> {
     let mut errores: Vec<String> = Vec::new();
 
-    let jar = mc.join(SYNC_JAR);
-    if let Err(e) = eliminar_archivo(&jar) {
-        errores.push(format!("{}: {e}", jar.display()));
+    for nombre in std::iter::once(SYNC_JAR).chain(SYNC_JAR_ANTERIORES) {
+        let jar = mc.join(nombre);
+        if let Err(e) = eliminar_archivo(&jar) {
+            errores.push(format!("{}: {e}", jar.display()));
+        }
     }
 
     for (rel, _) in forge.iter().filter(|(rel, _)| es_de_forge(rel)) {
@@ -244,6 +265,148 @@ fn desinstalar_en(mc: &Path, forge: &[(&str, &[u8])]) -> Result<(), String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// PolyMC
+// ---------------------------------------------------------------------------
+
+/// `.minecraft` de la instancia SPG 5.2, relativa a `%APPDATA%\PolyMC`.
+pub const POLYMC_MINECRAFT: &str = "instances/SPG_5.2/.minecraft";
+
+/// `%APPDATA%\PolyMC`.
+pub fn dir_polymc() -> Result<PathBuf, String> {
+    Ok(dir_appdata()?.join("PolyMC"))
+}
+
+/// El modpack está instalado en PolyMC si el agente está en la `.minecraft` de la instancia.
+pub fn polymc_instalado() -> bool {
+    dir_polymc().map_or(false, |d| polymc_instalado_en(&d))
+}
+
+fn polymc_instalado_en(polymc: &Path) -> bool {
+    ruta_bajo(polymc, POLYMC_MINECRAFT).join(SYNC_JAR).is_file()
+}
+
+/// Instala en PolyMC: copia la carpeta `data/PolyMC` (instancia SPG_5.2 e icono) a
+/// `%APPDATA%\PolyMC` y el agente de PolyMC a `instances\SPG_5.2\.minecraft`.
+pub fn instalar_polymc() -> Result<(), String> {
+    instalar_polymc_en(&dir_polymc()?, embebido::POLYMC, embebido::SYNC_JAR_POLYMC)
+}
+
+fn instalar_polymc_en(polymc: &Path, archivos: &[(&str, &[u8])], jar: &[u8]) -> Result<(), String> {
+    for (rel, contenido) in archivos {
+        let destino = ruta_bajo(polymc, rel);
+        escribir_archivo(&destino, contenido).map_err(|e| {
+            format!("No se pudo copiar {}: {e}\n\nCierra Minecraft si está abierto e inténtalo de nuevo.", destino.display())
+        })?;
+    }
+    let destino = ruta_bajo(polymc, POLYMC_MINECRAFT).join(SYNC_JAR);
+    escribir_archivo(&destino, jar).map_err(|e| {
+        format!("No se pudo copiar {SYNC_JAR}: {e}\n\nCierra Minecraft si está abierto e inténtalo de nuevo.")
+    })
+}
+
+/// Carpeta de la instancia SPG 5.2, relativa a `%APPDATA%\PolyMC`.
+pub const POLYMC_INSTANCIA: &str = "instances/SPG_5.2";
+/// Icono de la instancia, relativo a `%APPDATA%\PolyMC`.
+pub const POLYMC_ICONO: &str = "icons/SPG Logo.png";
+
+/// Desinstala de PolyMC: borra la carpeta `instances\SPG_5.2` entera (con todo lo que haya
+/// dentro) y `icons\SPG Logo.png`. Nada más.
+pub fn desinstalar_polymc() -> Result<(), String> {
+    desinstalar_polymc_en(&dir_polymc()?)
+}
+
+fn desinstalar_polymc_en(polymc: &Path) -> Result<(), String> {
+    let instancia = ruta_bajo(polymc, POLYMC_INSTANCIA);
+    borrar_carpeta(&instancia).map_err(|e| {
+        format!(
+            "No se pudo borrar {}: {e}\n\nCierra Minecraft si está abierto e inténtalo de nuevo.",
+            instancia.display()
+        )
+    })?;
+    let icono = ruta_bajo(polymc, POLYMC_ICONO);
+    eliminar_archivo(&icono).map_err(|e| {
+        format!(
+            "No se pudo borrar {}: {e}\n\nCierra Minecraft si está abierto e inténtalo de nuevo.",
+            icono.display()
+        )
+    })
+}
+
+/// Borra una carpeta con todo su contenido; no hace nada si no existe. Si algún archivo es
+/// de solo lectura, le quita ese atributo y lo vuelve a intentar.
+fn borrar_carpeta(carpeta: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(carpeta) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            quitar_solo_lectura_recursivo(carpeta);
+            fs::remove_dir_all(carpeta)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn quitar_solo_lectura_recursivo(dir: &Path) {
+    if let Ok(entradas) = fs::read_dir(dir) {
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            if entrada.file_type().map_or(false, |t| t.is_dir()) {
+                quitar_solo_lectura_recursivo(&ruta);
+            } else {
+                quitar_solo_lectura(&ruta);
+            }
+        }
+    }
+}
+// ---------------------------------------------------------------------------
+// Prism Launcher
+// ---------------------------------------------------------------------------
+
+/// `%APPDATA%\PrismLauncher`.
+pub fn dir_prism() -> Result<PathBuf, String> {
+    Ok(dir_appdata()?.join("PrismLauncher"))
+}
+
+/// El modpack está instalado en Prism si existe la instancia SPG_5.2 (su `instance.cfg`).
+pub fn prism_instalado() -> bool {
+    dir_prism().map_or(false, |d| prism_instalado_en(&d))
+}
+
+fn prism_instalado_en(prism: &Path) -> bool {
+    ruta_bajo(prism, POLYMC_INSTANCIA).join("instance.cfg").is_file()
+}
+
+/// Instala en Prism Launcher: copia las carpetas `icons` e `instances` de `data/PolyMC`
+/// a `%APPDATA%\PrismLauncher` y el agente de Prism a `instances\SPG_5.2\.minecraft`.
+pub fn instalar_prism() -> Result<(), String> {
+    instalar_prism_en(&dir_prism()?, embebido::POLYMC, embebido::SYNC_JAR_PRISM)
+}
+
+fn instalar_prism_en(prism: &Path, archivos: &[(&str, &[u8])], jar: &[u8]) -> Result<(), String> {
+    let de_icons_o_instances = |rel: &&str| rel.starts_with("icons/") || rel.starts_with("instances/");
+    for (rel, contenido) in archivos.iter().filter(|(rel, _)| de_icons_o_instances(rel)) {
+        let destino = ruta_bajo(prism, rel);
+        escribir_archivo(&destino, contenido).map_err(|e| {
+            format!(
+                "No se pudo copiar {}: {e}\n\nCierra Prism Launcher si está abierto e inténtalo de nuevo.",
+                destino.display()
+            )
+        })?;
+    }
+    // Agente que descarga en la .minecraft de la instancia de Prism (misma ruta relativa que PolyMC).
+    let destino = ruta_bajo(prism, POLYMC_MINECRAFT).join(SYNC_JAR);
+    escribir_archivo(&destino, jar).map_err(|e| {
+        format!("No se pudo copiar {SYNC_JAR}: {e}\n\nCierra Prism Launcher y Minecraft si están abiertos e inténtalo de nuevo.")
+    })
+}
+
+/// Desinstala de Prism Launcher: borra `instances\SPG_5.2` entera e `icons\SPG Logo.png`.
+/// Nada más.
+pub fn desinstalar_prism() -> Result<(), String> {
+    // Misma estructura que PolyMC: instancia SPG_5.2 e icono.
+    desinstalar_polymc_en(&dir_prism()?)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +426,9 @@ mod tests {
     #[test]
     fn datos_incrustados_presentes() {
         assert!(!embebido::SYNC_JAR.is_empty());
+        assert!(!embebido::SYNC_JAR_POLYMC.is_empty());
+        assert!(!embebido::SYNC_JAR_PRISM.is_empty());
+        assert!(embebido::POLYMC.iter().any(|(rel, _)| *rel == "instances/SPG_5.2/instance.cfg"));
         assert!(embebido::FORGE
             .iter()
             .any(|(rel, _)| *rel == "versions/1.20.1-forge-47.4.23/1.20.1-forge-47.4.23.json"));
@@ -294,6 +460,112 @@ mod tests {
         let v = leer_perfiles(&mc);
         assert!(v["profiles"].get("SPG 5.2").is_none());
         assert_eq!(v["profiles"]["otro"]["name"], "Otro");
+    }
+
+    #[test]
+    fn polymc_instala_y_desinstala_la_instancia_entera() {
+        let base = tmp("polymc");
+        let polymc = base.join("PolyMC");
+        // Lo que ya tuviera el usuario en PolyMC: otra instancia y otro icono.
+        fs::create_dir_all(polymc.join("instances/Otra")).unwrap();
+        fs::write(polymc.join("instances/Otra/instance.cfg"), "x").unwrap();
+        fs::create_dir_all(polymc.join("icons")).unwrap();
+        fs::write(polymc.join("icons/Otro.png"), "png").unwrap();
+
+        let archivos: &[(&str, &[u8])] = &[
+            ("icons/SPG Logo.png", b"png"),
+            ("instances/SPG_5.2/instance.cfg", b"JvmArgs=-javaagent:SPG-Modpack-SYNC-v0.9.jar"),
+            ("instances/SPG_5.2/mmc-pack.json", b"{}"),
+        ];
+        assert!(!polymc_instalado_en(&polymc));
+        instalar_polymc_en(&polymc, archivos, b"jar-polymc").unwrap();
+        assert!(polymc_instalado_en(&polymc));
+        assert_eq!(
+            fs::read(polymc.join("instances/SPG_5.2/.minecraft").join(SYNC_JAR)).unwrap(),
+            b"jar-polymc"
+        );
+        assert!(polymc.join("icons/SPG Logo.png").is_file());
+
+        // Lo que se descargue al jugar (mods, mundos…) también se va al desinstalar.
+        fs::create_dir_all(polymc.join("instances/SPG_5.2/.minecraft/saves/Mundo")).unwrap();
+        fs::write(polymc.join("instances/SPG_5.2/.minecraft/saves/Mundo/level.dat"), "m").unwrap();
+
+        desinstalar_polymc_en(&polymc).unwrap();
+        assert!(!polymc.join("instances/SPG_5.2").exists());
+        assert!(!polymc.join("icons/SPG Logo.png").exists());
+        assert!(!polymc_instalado_en(&polymc));
+        // Nada más: el resto de PolyMC sigue igual.
+        assert!(polymc.join("instances/Otra/instance.cfg").is_file());
+        assert!(polymc.join("icons/Otro.png").is_file());
+
+        // Desinstalar sin nada instalado no da error.
+        desinstalar_polymc_en(&polymc).unwrap();
+
+        let _ = fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn prism_copia_icons_e_instances_y_desinstala() {
+        let base = tmp("prism");
+        let prism = base.join("PrismLauncher");
+        fs::create_dir_all(prism.join("instances/Otra")).unwrap();
+        fs::write(prism.join("instances/Otra/instance.cfg"), "x").unwrap();
+        fs::create_dir_all(prism.join("icons")).unwrap();
+        fs::write(prism.join("icons/Otro.png"), "png").unwrap();
+
+        let archivos: &[(&str, &[u8])] = &[
+            ("icons/SPG Logo.png", b"png"),
+            ("instances/SPG_5.2/instance.cfg", b"cfg"),
+            ("instances/SPG_5.2/mmc-pack.json", b"{}"),
+            ("otra_cosa.txt", b"no se copia"),
+        ];
+        assert!(!prism_instalado_en(&prism));
+        instalar_prism_en(&prism, archivos, b"jar-prism").unwrap();
+        assert!(prism_instalado_en(&prism));
+        assert_eq!(
+            fs::read(prism.join("instances/SPG_5.2/.minecraft").join(SYNC_JAR)).unwrap(),
+            b"jar-prism"
+        );
+        assert!(prism.join("icons/SPG Logo.png").is_file());
+        assert!(prism.join("instances/SPG_5.2/mmc-pack.json").is_file());
+        assert!(!prism.join("otra_cosa.txt").exists());
+
+        desinstalar_polymc_en(&prism).unwrap();
+        assert!(!prism_instalado_en(&prism));
+        assert!(!prism.join("instances/SPG_5.2").exists());
+        assert!(!prism.join("icons/SPG Logo.png").exists());
+        assert!(prism.join("instances/Otra/instance.cfg").is_file());
+        assert!(prism.join("icons/Otro.png").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn migra_el_agente_con_nombre_anterior() {
+        let base = tmp("migracion");
+        let mc = base.join(".minecraft");
+        fs::create_dir_all(&mc).unwrap();
+        let anterior = mc.join(SYNC_JAR_ANTERIORES[0]);
+
+        // Con solo el jar antiguo, cuenta como instalado.
+        fs::write(&anterior, b"viejo").unwrap();
+        assert!(agente_instalado(&mc));
+
+        // Instalar pone el nombre nuevo y quita el antiguo; el perfil usa el nombre nuevo.
+        instalar_en(&mc, &[], b"nuevo").unwrap();
+        assert_eq!(fs::read(mc.join(SYNC_JAR)).unwrap(), b"nuevo");
+        assert!(!anterior.exists());
+        assert_eq!(
+            leer_perfiles(&mc)["profiles"]["SPG 5.2"]["javaArgs"],
+            format!("-Xmx10G -XX:+UseZGC -javaagent:{SYNC_JAR}")
+        );
+
+        // Desinstalar quita ambos nombres aunque reaparezca el antiguo.
+        fs::write(&anterior, b"viejo").unwrap();
+        desinstalar_en(&mc, &[]).unwrap();
+        assert!(!mc.join(SYNC_JAR).exists());
+        assert!(!anterior.exists());
+        assert!(!agente_instalado(&mc));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

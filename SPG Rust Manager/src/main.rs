@@ -21,7 +21,7 @@ use logic::Modo;
 const APP_ICON: &[u8] = include_bytes!("../app_icon.ico");
 /// Logo de Rust (rust.svg convertido a PNG por build.rs) para la barra de título.
 const ICONO_RUST_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icono_ventana.png"));
-const TITULO: &str = "SPG Modpack-SYNC 0.9 Installer (for SPG 5.2)";
+const TITULO: &str = "SPG Modpack-SYNC v0.9 Installer (for SPG 5.2)";
 
 /// Fondo del panel izquierdo: `data/assets/banner.png`, incrustado por build.rs si existe.
 mod banner {
@@ -275,10 +275,18 @@ impl Launcher {
         }
     }
 
-    /// De momento solo Minecraft Launcher instala o desinstala; el resto se puede
-    /// seleccionar pero no hace nada.
+    /// Launchers con instalación disponible.
     fn soportado(self) -> bool {
-        self == Launcher::Minecraft
+        matches!(self, Launcher::Minecraft | Launcher::PolyMc | Launcher::Prism)
+    }
+
+    /// Si el modpack ya está instalado para este launcher.
+    fn instalado(self) -> bool {
+        match self {
+            Launcher::Minecraft => logic::detectar_estado_inicial() == Modo::Desinstalar,
+            Launcher::PolyMc => logic::polymc_instalado(),
+            Launcher::Prism => logic::prism_instalado(),
+        }
     }
 }
 
@@ -470,11 +478,16 @@ impl SpgApp {
 
     fn iniciar_operacion(&mut self) {
         let modo = self.modo;
+        let launcher = self.launcher;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let resultado = match modo {
-                Modo::Instalar => logic::instalar_modpack(),
-                Modo::Desinstalar => logic::desinstalar_modpack(),
+            let resultado = match (launcher, modo) {
+                (Launcher::Minecraft, Modo::Instalar) => logic::instalar_modpack(),
+                (Launcher::Minecraft, Modo::Desinstalar) => logic::desinstalar_modpack(),
+                (Launcher::PolyMc, Modo::Instalar) => logic::instalar_polymc(),
+                (Launcher::PolyMc, Modo::Desinstalar) => logic::desinstalar_polymc(),
+                (Launcher::Prism, Modo::Instalar) => logic::instalar_prism(),
+                (Launcher::Prism, Modo::Desinstalar) => logic::desinstalar_prism(),
             };
             let _ = tx.send(resultado);
         });
@@ -628,7 +641,12 @@ impl SpgApp {
         y += 22.0;
         let lista = Rect::from_min_size(pos2(x0, y), vec2(ancho, alto_lista));
         if let Some(l) = lista_launchers(ui, lista, self.launcher, !ocupado) {
-            self.launcher = l;
+            if l != self.launcher {
+                // Cada launcher tiene su propia instalación: se propone la acción que toque.
+                self.launcher = l;
+                self.instalado = l.instalado();
+                self.modo = if self.instalado { Modo::Desinstalar } else { Modo::Instalar };
+            }
             self.aviso = None;
         }
         y += alto_lista + 24.0;
@@ -649,9 +667,16 @@ impl SpgApp {
             (None, _) if !self.launcher.soportado() => "Disponible próximamente.",
             (None, _) if self.aviso.is_some() => self.aviso.unwrap_or_default(),
             (None, Modo::Instalar) if self.instalado => "Ya está instalado: se reinstalará.",
-            (None, Modo::Instalar) => "Se instalará en %appdata%\\.minecraft",
+            (None, Modo::Instalar) => match self.launcher {
+                Launcher::PolyMc => "Se instalará en %appdata%\\PolyMC\\instances\\SPG_5.2",
+                Launcher::Prism => "Se instalará en %appdata%\\PrismLauncher\\instances\\SPG_5.2",
+                _ => "Se instalará en %appdata%\\.minecraft",
+            },
             (None, Modo::Desinstalar) if !self.instalado => "No se ha detectado el modpack instalado.",
-            (None, Modo::Desinstalar) => "Se eliminarán todas las configuraciones.",
+            (None, Modo::Desinstalar) => match self.launcher {
+                Launcher::PolyMc | Launcher::Prism => "Se borrará la instancia SPG_5.2 entera y su icono.",
+                _ => "Se eliminarán todas las configuraciones.",
+            },
         };
         let fila = Rect::from_min_size(pos2(x0 + SANGRIA, y), vec2(ancho - SANGRIA, 18.0));
         let exito = !ocupado && self.aviso.is_some() && self.launcher.soportado();
@@ -680,14 +705,17 @@ impl SpgApp {
         );
         y = fila.bottom() + 16.0;
 
-        // Botón principal (desactivado con PolyMC o Prism: aún no hacen nada).
+        // Botón principal.
         let principal = Rect::from_min_size(pos2(x0, y), vec2(ancho, 48.0));
         let etiqueta_boton = match (ocupado, self.modo) {
             (true, _) => "Procesando...",
             (false, Modo::Instalar) => "Instalar Modpack",
             (false, Modo::Desinstalar) => "Desinstalar Modpack",
         };
-        let puede = !ocupado && self.launcher.soportado();
+        // Botón en gris y sin poder pulsarse si el launcher no está disponible
+        // o si se quiere desinstalar y no se ha detectado el modpack.
+        let nada_que_desinstalar = self.modo == Modo::Desinstalar && !self.instalado;
+        let puede = !ocupado && self.launcher.soportado() && !nada_que_desinstalar;
         if boton_principal(ui, principal, etiqueta_boton, puede).clicked() {
             self.iniciar_operacion();
         }
